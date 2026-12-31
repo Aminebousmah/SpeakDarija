@@ -1,7 +1,7 @@
 // Offline support: app shell is precached, audio is cached on first play
 // (or all at once from Réglages > Hors-ligne). Range requests are answered
 // from the cache so audio seeking works offline, including on iPhone.
-const SHELL = 'darija-shell-v7';
+const SHELL = 'darija-shell-v9';
 const MEDIA = 'darija-media';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'data/course.json', 'data/media.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png'];
@@ -32,7 +32,7 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   // audio: cache first, store full file, answer ranges from it
-  if (url.origin === location.origin && /\/(audio|episodes)\/[^/]+\.mp3$/.test(url.pathname)) {
+  if (url.origin === location.origin && /\/audio\/[^/]+\.mp3$/.test(url.pathname)) {
     e.respondWith((async () => {
       const c = await caches.open(MEDIA);
       const key = url.pathname;
