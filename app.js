@@ -72,6 +72,9 @@ fetch('data/course.json').then(r => r.json()).then(d => {
     U[u.id] = u;
     for (const it of u.items) { it.u = u; KI[it.k] = it; ALL.push(it); if (it.q) { it.ah = it.a; it.dh = it.d; } }
     if (u.dialogue) for (const l of u.dialogue.lines) { l.u = u; KI[l.k] = l; }
+    for (const st of (u.build || []).flat()) { st.u = u; KI[st.k] = st; }
+    // an audio lesson that changed starts again from the beginning
+    if ((S.epf ||= {})[u.id] !== u.episode) { delete S.ep[u.id]; S.epf[u.id] = u.episode; }
   }
   setQari(); applyVoice(); updDue(); route();
 }).catch(() => { view.innerHTML = '<div class="top"><h1>Oups</h1><p>Impossible de charger les leçons. Vérifie ta connexion puis recharge.</p></div>'; });
@@ -368,12 +371,13 @@ function unit(id, tab) {
   const u = U[id]; if (!u) return path();
   S.lastUnit = id; save();
   tab = tab || 'learn';
-  const tabs = [['learn', 'Apprendre'], ...(u.dialogue ? [['dlg', 'Dialogue']] : []), ['quiz', 'Exercices'], ['rules', 'Règles'], ['audio', 'Audio']];
+  const tabs = [['learn', 'Apprendre'], ...(u.build ? [['build', 'Construire']] : []), ...(u.dialogue ? [['dlg', 'Dialogue']] : []), ['quiz', 'Exercices'], ['rules', 'Règles'], ['audio', 'Audio']];
   view.innerHTML = top(esc(u.title), esc(u.goal), '#path', `Leçon ${u.n} · ${u.level}`) +
     `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div><main id="pane"></main>`;
   $$('.tabs button').forEach(b => b.onclick = () => { history.replaceState(null, '', `#unit/${id}/${b.dataset.t}`); stop(); unit(id, b.dataset.t); });
+  { const on = $('.tabs .on'), bar = on.parentElement; bar.scrollLeft = on.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2; }
   const pane = $('#pane');
-  ({ learn: learnTab, dlg: dlgTab, quiz: quizTab, rules: rulesTab, audio: audioTab }[tab] || learnTab)(u, pane);
+  ({ learn: learnTab, build: buildTab, dlg: dlgTab, quiz: quizTab, rules: rulesTab, audio: audioTab }[tab] || learnTab)(u, pane);
 }
 
 function learnTab(u, pane, i = 0, list = false, hideD = false) {
@@ -388,7 +392,7 @@ function learnTab(u, pane, i = 0, list = false, hideD = false) {
   if (i >= u.items.length) {
     done(u.id).learn = true; save();
     pane.innerHTML = `<div class="done-box"><b>${u.items.length}</b><p>phrases vues. Maintenant, teste-toi : les exercices fixent la mémoire.</p></div>
-      <div class="row"><a class="btn" href="#unit/${u.id}/${u.dialogue ? 'dlg' : 'quiz'}">${u.dialogue ? 'Voir le dialogue' : 'Faire les exercices'}</a></div>
+      <div class="row"><a class="btn" href="#unit/${u.id}/${u.build ? 'build' : u.dialogue ? 'dlg' : 'quiz'}">${u.build ? 'Construire des phrases' : u.dialogue ? 'Voir le dialogue' : 'Faire les exercices'}</a></div>
       <div class="row" style="margin-top:10px"><button class="btn alt" id="again">Revoir les cartes</button></div>`;
     $('#again').onclick = () => learnTab(u, pane, 0);
     return;
@@ -431,6 +435,34 @@ function learnTab(u, pane, i = 0, list = false, hideD = false) {
   $('#pv').onclick = () => learnTab(u, pane, i - 1, false, hideD);
   $('#nx').onclick = () => { if (!S.srs[it.k]) addXP(2); seen(it.k); learnTab(u, pane, i + 1, false, hideD); };
   if (S.set.auto && !hideD) play(it.au);
+}
+
+/* build-up: a word grows into a full sentence, said aloud at each step */
+async function buildTab(u, pane, c = 0) {
+  const chain = u.build[c], s = ++SEQ; let good = 0;
+  pane.innerHTML = `<div class="step"><span>Phrase ${c + 1} / ${u.build.length}</span></div>
+    <p class="small mute">Pars d’un mot et allonge la phrase. À chaque étape, dis tout à voix haute.</p><div id="steps"></div><div id="turn"></div>`;
+  const turn = $('#turn', pane), steps = $('#steps', pane);
+  const live = () => s === SEQ && turn.isConnected;
+  for (let j = 0; j < chain.length; j++) {
+    const st = chain[j];
+    if (j) {
+      const ok = await speakTurn(turn, st, st.f);
+      if (!live()) return;
+      if (ok) good++;
+    }
+    turn.innerHTML = '';
+    steps.insertAdjacentHTML('beforeend', `<div class="ph"><button class="round sm" data-s="${j}" aria-label="Écouter">${ic('play')}</button><div class="t"><b>${esc(st.d)}</b>${S.set.ar ? `<div class="ar">${esc(st.a)}</div>` : ''}<span>${esc(st.f)}</span></div></div>`);
+    $('[data-s="' + j + '"]', steps).onclick = () => play(st.au);
+    if (lastFile !== st.au || !j) await play(st.au); else await wait(900);  // the self-check already plays the model
+    if (!live()) return;
+    lastFile = null;
+  }
+  addXP(2 + good * 3); const last = c + 1 >= u.build.length;
+  if (last) { done(u.id).build = true; save(); }
+  turn.innerHTML = `<div class="row" style="margin-top:14px">${last ? `<a class="btn" href="#unit/${u.id}/${u.dialogue ? 'dlg' : 'quiz'}">${u.dialogue ? 'Voir le dialogue' : 'Faire les exercices'}</a>` : '<button class="btn" id="nc">Phrase suivante</button>'}<button class="btn alt" id="rc2">Recommencer</button></div>`;
+  if (!last) $('#nc', turn).onclick = () => { stop(); buildTab(u, pane, c + 1); };
+  $('#rc2', turn).onclick = () => { stop(); buildTab(u, pane, c); };
 }
 
 function dlgTab(u, pane) {
@@ -555,7 +587,7 @@ function runQuiz(box, items, { n = 12, types = ['listen', 'fr2d', 'speak', 'buil
     const head = `<div class="step"><span>${q.again ? 'On revoit une erreur' : `${title || 'Question'} ${qi + 1} / ${base}`}</span><span>${score} ✓</span></div><div class="bar" style="margin-bottom:16px"><i style="width:${Math.min(qi / base, 1) * 100}%"></i></div>`;
     const finish = ok => {
       if (answered) return; answered = true;
-      if (!ok && !q.again && qs.length < n * 2) qs.push({ it, t: q.t === 'build' || q.t === 'speak' ? q.t : 'fr2d', again: true });
+      if (!ok && !q.again && qs.length < n * 2) qs.push({ it, t: ['build', 'speak', 'fast'].includes(q.t) ? q.t : 'fr2d', again: true });
       if (q.again) { if (ok) addXP(2); }
       else if (ok) { score++; addXP(q.t === 'speak' ? 6 : 4); } else addXP(1);
       grade(it.k, ok);
@@ -598,6 +630,17 @@ function runQuiz(box, items, { n = 12, types = ['listen', 'fr2d', 'speak', 'buil
         const ok = ans.map(t => t.w.toLowerCase()).join(' ') === target.map(w => w.toLowerCase()).join(' ');
         showAns(ok); finish(ok); play(it.au); $('#chk', box).hidden = true;
       };
+    } else if (q.t === 'fast') { // answer aloud before the bar runs out, then check yourself
+      box.innerHTML = head + `<div class="qs">Vite, à voix haute :</div><div class="q">${esc(it.f)}</div><div class="bar fast"><i></i></div><div id="sp"></div>` + foot;
+      wait(3000 + Math.max(0, words(it.d).length - 2) * 500).then(() => {
+        if (qs[qi] !== q || !box.isConnected || !$('#sp', box)) return;  // left the exercise
+        play(it.au);
+        $('#sp', box).innerHTML = `<div class="card" style="margin-top:14px"><div class="d" style="font-size:26px">${esc(it.d)}</div>${S.set.ar ? `<div class="a ar" style="font-size:20px">${esc(it.a)}</div>` : ''}</div>
+          <div class="row" style="margin-top:12px"><button class="btn" id="y">Dit à temps</button><button class="btn alt" id="n">Trop lent ou faux</button></div>`;
+        const ans = ok => { if (answered) return; $('#y', box).parentElement.hidden = true; showAns(ok); finish(ok); };
+        $('#y', box).onclick = () => ans(true); $('#n', box).onclick = () => ans(false);
+      });
+      $('.fast i', box).style.animationDuration = 3000 + Math.max(0, words(it.d).length - 2) * 500 + 'ms';
     } else { // speak
       box.innerHTML = head + `<div class="qs">Dis en darija :</div><div class="q">${esc(it.f)}</div><div id="sp"></div>` + foot;
       speakTurn($('#sp', box), it, 'Appuie sur le micro et parle.').then(ok => {
@@ -624,7 +667,8 @@ function quizTab(u, pane) {
   pane.innerHTML = `<div class="card"><div class="f" style="margin:0">12 questions mélangées : écoute, traduction, mots à remettre dans l’ordre, et phrases à dire au micro.</div>
     ${d.quiz ? `<p class="mute">Meilleur score : ${d.quiz} %</p>` : ''}</div>
     <div class="row" style="margin-top:14px"><button class="btn" id="go">Commencer</button></div>
-    <div class="row" style="margin-top:10px"><button class="btn alt" id="oral">Seulement à l’oral</button></div>`;
+    <div class="row" style="margin-top:10px"><button class="btn alt" id="oral">Seulement à l’oral</button><button class="btn alt" id="fast">3 secondes</button></div>
+    <p class="small mute">3 secondes : tu réponds à voix haute avant la fin du temps, puis tu vérifies. Parfait pour arrêter de traduire dans ta tête.</p>`;
   const go = types => runQuiz(pane, u.items, {
     types, onEnd: (pct, box) => {
       const dd = done(u.id); dd.quiz = Math.max(dd.quiz || 0, pct); save();
@@ -635,6 +679,7 @@ function quizTab(u, pane) {
   });
   $('#go').onclick = () => go(undefined);
   $('#oral').onclick = () => go(['speak']);
+  $('#fast').onclick = () => go(['fast']);
 }
 
 function rulesTab(u, pane) {
@@ -642,7 +687,7 @@ function rulesTab(u, pane) {
     `<a class="big" href="#grammar" style="margin-top:16px"><div class="ico">${ic('book')}</div><div><b>Toute la grammaire</b><span>Tableaux de conjugaison, négation, possessifs…</span></div></a>`;
 }
 function audioTab(u, pane) {
-  pane.innerHTML = `<div class="card"><div class="f" style="margin:0">${u.episode ? `Leçon audio de ${fmt(u.episodeDur)} : tu entends le français, tu dis la phrase en darija pendant le silence, puis tu entends la bonne réponse deux fois.` : `Environ ${fmt(u.episodeDur)}, verset par verset : tu entends le sens en français, tu récites pendant le silence, puis le récitant le dit deux fois.`}</div></div>
+  pane.innerHTML = `<div class="card"><div class="f" style="margin:0">${u.episode ? `Leçon audio de ${fmt(u.episodeDur)} : tu entends le français, tu dis la phrase en darija pendant le silence, puis tu entends la bonne réponse.${u.build ? ' Des phrases déjà vues reviennent en route, puis tu construis des phrases plus longues.' : ''}` : `Environ ${fmt(u.episodeDur)}, verset par verset : tu entends le sens en français, tu récites pendant le silence, puis le récitant le dit deux fois.`}</div></div>
     <div class="row" style="margin-top:14px"><a class="btn" href="#listen/${u.id}" id="go">${ic('head')} Écouter en mode écouteurs</a></div>`;
   $('#go').onclick = () => { setTimeout(() => playEp(u.id), 50); };
 }
@@ -803,7 +848,7 @@ function method() {
     <div class="tip"><b>Pause (5 min) :</b> la révision du jour. Elle ne prend que quelques minutes, ne la saute jamais.</div>
     <div class="tip"><b>Trajet retour (5 min) :</b> révision mains libres, ou le dialogue de la leçon en jeu de rôle.</div>
     <h2>Le cycle d’une leçon</h2>
-    <p>1. Apprendre (cartes, écoute, prononciation) → 2. Dialogue en jeu de rôle → 3. Exercices jusqu’à 80 % → 4. Leçon audio sur le trajet → 5. La révision espacée fait le reste.</p>
+    <p>1. Apprendre (cartes, écoute, prononciation) → 2. Construire des phrases, morceau par morceau → 3. Dialogue en jeu de rôle → 4. Exercices jusqu’à 80 %, puis « 3 secondes » → 5. Leçon audio sur le trajet → 6. La révision espacée fait le reste.</p>
     <h2>Au-delà de l’app</h2>
     <div class="tip"><b>Parle avec des vrais gens.</b> Appelle un proche algérien une fois par semaine, ou trouve un partenaire d’échange (Tandem, HelloTalk) : tu l’aides en français, il t’aide en darija.</div>
     <div class="tip"><b>Nourris ton oreille.</b> Séries et sitcoms algériennes (« Djemai Family », « Achour El Acher »), vlogs et humoristes algériens sur YouTube et TikTok, chansons de raï avec les paroles.</div>
@@ -878,7 +923,8 @@ async function cacheStatus() {
   const el = $('#dls'); if (!el || !('caches' in window)) return;
   try {
     const files = await (await fetch('data/media.json')).json();
-    const c = await caches.open('darija-media'); const have = (await c.keys()).length;
+    const c = await caches.open('darija-media'), on = new Set((await c.keys()).map(r => new URL(r.url).pathname.split('/').slice(-2).join('/')));
+    const have = files.filter(f => on.has(f)).length;
     el.textContent = `${Math.min(have, files.length)} / ${files.length} fichiers audio sur le téléphone.`;
   } catch { /* offline: leave blank */ }
 }
@@ -895,6 +941,8 @@ async function downloadAll() {
       await Promise.all(todo.slice(i, i + 8).map(async f => { try { const r = await fetch(f); if (r.ok) await c.put(f, r); } catch { /* retry next time */ } }));
       n = Math.min(files.length, n + 8); if (el) el.textContent = `Téléchargement : ${n} / ${files.length}…`;
     }
+    const want = new Set(files.map(f => f.split('/').slice(-2).join('/')));  // free the space of clips the course no longer uses
+    for (const r of await c.keys()) { const p = new URL(r.url).pathname; if (/\/(audio|episodes)\/[^/]+$/.test(p) && !want.has(p.split('/').slice(-2).join('/'))) await c.delete(r); }
     toast('Tout l’audio est sur ton téléphone.'); cacheStatus();
   } catch { toast('Téléchargement interrompu. Réessaie avec du réseau.'); }
   b.disabled = false;
